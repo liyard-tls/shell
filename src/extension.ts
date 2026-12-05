@@ -333,8 +333,36 @@ export class Ext extends Ecs.System<ExtEvent> {
                     actor.remove_all_transitions();
                     const { x, y, width, height } = movement;
 
+                    const debug_move = log.log_level() >= log.LOG_LEVELS.DEBUG;
+                    if (debug_move) {
+                        log.debug(
+                            `move Window(${window.entity}) "${window.meta.get_wm_class()}" ` +
+                                `mon=${window.meta.get_monitor()} ` +
+                                `from=${window.rect().fmt()} req=(${x},${y},${width},${height})`,
+                        );
+                    }
+
                     window.meta.move_resize_frame(true, x, y, width, height);
                     window.meta.move_frame(true, x, y);
+
+                    if (debug_move) {
+                        // Wayland clients resize asynchronously: check the result a bit later.
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                            if (!window.actor_exists()) return GLib.SOURCE_REMOVE;
+                            const got = window.meta.get_frame_rect();
+                            const mon = window.meta.get_monitor();
+                            const ok =
+                                got.x === x && got.y === y && got.width === width && got.height === height;
+                            log.debug(
+                                `moved Window(${window.entity}) ${ok ? 'OK' : 'MISMATCH'} ` +
+                                    `mon=${mon} work=${this.monitor_work_area(mon).fmt()} ` +
+                                    `req=(${x},${y},${width},${height}) ` +
+                                    `got=(${got.x},${got.y},${got.width},${got.height}) ` +
+                                    `max=${window.is_maximized()}`,
+                            );
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    }
 
                     this.monitors.insert(window.entity, [win.meta.get_monitor(), win.workspace_id()]);
 
