@@ -218,6 +218,12 @@ export class Ext extends Ecs.System<ExtEvent> {
 
     static readonly MAX_MOVE_RETRIES = 3;
 
+    /** Pending second step (resize) of a move across monitors with different scales */
+    scale_move_timers: Map<string, number> = new Map();
+
+    /** Time a client gets to react to a new fractional scale before we resize it */
+    static readonly SCALE_SETTLE_MS = 150;
+
     /** Store for names associated with windows */
     names: Ecs.Storage<string> = this.register_storage();
 
@@ -368,21 +374,56 @@ export class Ext extends Ecs.System<ExtEvent> {
                     // the requested one. So only use move_frame() for pure moves.
                     const resizing = cur.width !== tw || cur.height !== th;
 
+                    // Some clients (e.g. Telegram) keep their physical size when the
+                    // fractional scale changes: moved from 1.33 to 1.0 together with the
+                    // new size, they grow by 1.33x past the monitor edge, Mutter pushes
+                    // them back onto the hi-dpi monitor and the scale flips again. So
+                    // across monitors with different scales: move at the old size first,
+                    // let the client react to the new scale, then resize.
+                    this.cancel_scale_move(key);
+                    const src_mon = window.meta.get_monitor();
+                    const dst_mon = Mtk
+                        ? display.get_monitor_index_for_rect(new Mtk.Rectangle({ x: tx, y: ty, width: tw, height: th }))
+                        : src_mon;
+                    const two_step =
+                        resizing &&
+                        dst_mon !== src_mon &&
+                        (display as any).get_monitor_scale(dst_mon) !== (display as any).get_monitor_scale(src_mon);
+
                     if (debug_move) {
                         log.debug(
                             `move Window(${window.entity}) "${window.meta.get_wm_class()}" ` +
-                                `mon=${window.meta.get_monitor()} ` +
+                                `mon=${src_mon}->${dst_mon} ` +
                                 `from=${window.rect().fmt()} req=(${x},${y},${width},${height}) ` +
-                                `move_frame=${!resizing}`,
+                                `move_frame=${!resizing} two_step=${two_step}`,
                         );
                     }
 
-                    window.meta.move_resize_frame(true, x, y, width, height);
-                    if (!resizing) window.meta.move_frame(true, x, y);
+                    if (two_step) {
+                        window.meta.move_frame(true, x, y);
+                        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Ext.SCALE_SETTLE_MS, () => {
+                            this.scale_move_timers.delete(key);
+                            if (window.actor_exists()) {
+                                if (debug_move) {
+                                    const r = window.meta.get_frame_rect();
+                                    log.debug(
+                                        `move Window(${window.entity}) step 2 resize ` +
+                                            `at=(${r.x},${r.y},${r.width},${r.height}) req=(${req_key})`,
+                                    );
+                                }
+                                window.meta.move_resize_frame(true, x, y, width, height);
+                            }
+                            return GLib.SOURCE_REMOVE;
+                        });
+                        this.scale_move_timers.set(key, id);
+                    } else {
+                        window.meta.move_resize_frame(true, x, y, width, height);
+                        if (!resizing) window.meta.move_frame(true, x, y);
+                    }
 
                     if (debug_move) {
                         // Wayland clients resize asynchronously: check the result a bit later.
-                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, two_step ? Ext.SCALE_SETTLE_MS + 300 : 300, () => {
                             if (!window.actor_exists()) return GLib.SOURCE_REMOVE;
                             const got = window.meta.get_frame_rect();
                             const mon = window.meta.get_monitor();
@@ -869,6 +910,14 @@ export class Ext extends Ecs.System<ExtEvent> {
         });
     }
 
+    cancel_scale_move(key: string) {
+        const id = this.scale_move_timers.get(key);
+        if (id !== undefined) {
+            GLib.source_remove(id);
+            this.scale_move_timers.delete(key);
+        }
+    }
+
     on_destroy(win: Entity) {
         // Exit tiling adjustment mode on window destroy.
         if (this.tiler.window !== null && win == this.tiler.window) this.tiler.exit(this);
@@ -930,6 +979,7 @@ export class Ext extends Ecs.System<ExtEvent> {
         this.movements.remove(win);
         this.windows.remove(win);
         this.stuck_moves.delete(String(win));
+        this.cancel_scale_move(String(win));
         this.delete_entity(win);
     }
 
@@ -2798,6 +2848,7 @@ export default class PopShellExtension extends Extension {
             }
 
             delete globalThis.popShellExtension;
+            for (const key of [...ext.scale_move_timers.keys()]) ext.cancel_scale_move(key);
             ext.injections_remove();
             ext.signals_remove();
             ext.exit_modes();
