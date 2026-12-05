@@ -213,6 +213,11 @@ export class Ext extends Ecs.System<ExtEvent> {
     /** Stores movements that have been queued */
     movements: Ecs.Storage<Rectangular> = this.register_storage();
 
+    /** Consecutive failed attempts of the same move request, per window entity */
+    stuck_moves: Map<string, { req: string; misses: number }> = new Map();
+
+    static readonly MAX_MOVE_RETRIES = 3;
+
     /** Store for names associated with windows */
     names: Ecs.Storage<string> = this.register_storage();
 
@@ -334,22 +339,46 @@ export class Ext extends Ecs.System<ExtEvent> {
                     const { x, y, width, height } = movement;
 
                     const debug_move = log.log_level() >= log.LOG_LEVELS.DEBUG;
-                    // Experiment toggle: skip the extra move_frame() when this file exists.
-                    const skip_move_frame = (GLib as any).file_test(
-                        (GLib as any).get_user_cache_dir() + '/pop-shell-skip-move-frame',
-                        (GLib as any).FileTest.EXISTS,
-                    );
+                    const cur = window.meta.get_frame_rect();
+                    const [tx, ty, tw, th] = [x, y, width, height].map(Math.trunc);
+                    const at_target = cur.x === tx && cur.y === ty && cur.width === tw && cur.height === th;
+                    const req_key = `${tx},${ty},${tw},${th}`;
+                    const key = String(window.entity);
+
+                    // Guard against endless reflow loops: if the same request keeps
+                    // failing to apply, stop re-issuing it until the target changes.
+                    const stuck = this.stuck_moves.get(key);
+                    if (at_target || !stuck || stuck.req !== req_key) {
+                        this.stuck_moves.set(key, { req: req_key, misses: 0 });
+                    } else if (++stuck.misses >= Ext.MAX_MOVE_RETRIES) {
+                        if (stuck.misses === Ext.MAX_MOVE_RETRIES) {
+                            log.warn(
+                                `Window(${window.entity}) "${window.meta.get_wm_class()}" ignores ` +
+                                    `move to (${req_key}), stays at ` +
+                                    `(${cur.x},${cur.y},${cur.width},${cur.height}); giving up`,
+                            );
+                        }
+                        return;
+                    }
+
+                    // move_resize_frame() alone applies position together with the new
+                    // size once the client acks it. An extra move_frame() while a resize is
+                    // pending moves the window at its old size; on a monitor with another
+                    // scale Mutter then sends a configure with the old size that supersedes
+                    // the requested one. So only use move_frame() for pure moves.
+                    const resizing = cur.width !== tw || cur.height !== th;
+
                     if (debug_move) {
                         log.debug(
                             `move Window(${window.entity}) "${window.meta.get_wm_class()}" ` +
                                 `mon=${window.meta.get_monitor()} ` +
                                 `from=${window.rect().fmt()} req=(${x},${y},${width},${height}) ` +
-                                `move_frame=${!skip_move_frame}`,
+                                `move_frame=${!resizing}`,
                         );
                     }
 
                     window.meta.move_resize_frame(true, x, y, width, height);
-                    if (!skip_move_frame) window.meta.move_frame(true, x, y);
+                    if (!resizing) window.meta.move_frame(true, x, y);
 
                     if (debug_move) {
                         // Wayland clients resize asynchronously: check the result a bit later.
@@ -900,6 +929,7 @@ export class Ext extends Ecs.System<ExtEvent> {
 
         this.movements.remove(win);
         this.windows.remove(win);
+        this.stuck_moves.delete(String(win));
         this.delete_entity(win);
     }
 
