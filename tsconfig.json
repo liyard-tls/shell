@@ -15,8 +15,8 @@
         "incremental": true,
         "noUnusedLocals": true,
         "noUnusedParameters": true,
-        "moduleResolution": "NodeNext",
-        "module": "NodeNext"
+        "moduleResolution": "node",
+        "module": "esnext"
     },
     "include": [
         "src/*.ts"
