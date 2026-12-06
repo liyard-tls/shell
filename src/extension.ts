@@ -1152,6 +1152,10 @@ export class Ext extends Ecs.System<ExtEvent> {
                     compare.is_maximized() &&
                     win.entity[0] !== compare.entity[0]
                 ) {
+                    log.debug(
+                        `focus: Window(${win.entity}) "${win.meta.get_wm_class()}" unmaximizes ` +
+                            `Window(${compare.entity}) "${compare.meta.get_wm_class()}"`,
+                    );
                     compare.meta.unmaximize(Meta.MaximizeFlags.BOTH);
                 }
             }
@@ -2110,6 +2114,7 @@ export class Ext extends Ecs.System<ExtEvent> {
                     }
 
                     if (window && window.same_monitor() && window.same_workspace() && !window.meta.minimized) {
+                        log.debug(`focus: refocus previous Window(${window.entity}) "${window.meta.get_wm_class()}"`);
                         window.activate(false);
                     } else {
                         this.hide_all_borders();
@@ -2120,6 +2125,14 @@ export class Ext extends Ecs.System<ExtEvent> {
                 // Note: Fixes Intellij IDE windows.
                 this.register_fn(() => {
                     let meta_window = global.display.get_focus_window();
+                    if (log.log_level() >= log.LOG_LEVELS.DEBUG) {
+                        log.debug(
+                            `focus: now "${meta_window?.get_wm_class() ?? 'NONE'}" ` +
+                                `type=${meta_window?.window_type ?? '-'} ` +
+                                `tracked=${meta_window ? !!this.get_window(meta_window) : '-'} ` +
+                                `prev=${this.prev_focused[0]},${this.prev_focused[1]}`,
+                        );
+                    }
 
                     if (meta_window) {
                         const shell_window = this.get_window(meta_window);
@@ -2135,6 +2148,7 @@ export class Ext extends Ecs.System<ExtEvent> {
                                 refocus_tiled_window();
                             } else {
                                 // This section fixes Steam's sub-menus.
+                                log.debug(`focus: activate untracked "${meta_window.get_wm_class()}"`);
                                 meta_window.activate(global.get_current_time());
                             }
                         }
